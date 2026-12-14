@@ -18,7 +18,7 @@ import { fromError } from "zod-validation-error";
 import { verifyTotpCode } from "@server/auth/totp";
 import config from "@server/lib/config";
 import logger from "@server/logger";
-import { verifyPassword } from "@server/auth/password";
+import { verifyPasswordConstantTime } from "@server/auth/password";
 import { verifySession } from "@server/auth/sessions/verifySession";
 import { UserType } from "@server/types/UserTypes";
 import { logAccessAudit } from "#dynamic/lib/logAccessAudit";
@@ -108,39 +108,17 @@ export async function login(
             .where(
                 and(eq(users.type, UserType.Internal), eq(users.email, email))
             );
-        if (!existingUserRes || !existingUserRes.length) {
-            if (config.getRawConfig().app.log_failed_attempts) {
-                logger.info(
-                    `Username or password incorrect. Email: ${email}. IP: ${req.ip}.`
-                );
-            }
-
-            if (resourceId && orgId) {
-                logAccessAudit({
-                    orgId: orgId,
-                    resourceId: resourceId,
-                    action: false,
-                    type: "login",
-                    userAgent: req.headers["user-agent"],
-                    requestIp: req.ip
-                });
-            }
-
-            return next(
-                createHttpError(
-                    HttpCode.UNAUTHORIZED,
-                    "Username or password is incorrect"
-                )
-            );
-        }
-
         const existingUser = existingUserRes[0];
 
-        const validPassword = await verifyPassword(
+        // Always run the same Argon2id work, whether or not a user exists
+        // for this email, so "no such account" and "wrong password" take
+        // the same amount of time to answer and can't be told apart by
+        // response timing.
+        const validPassword = await verifyPasswordConstantTime(
             password,
-            existingUser.passwordHash!
+            existingUser?.passwordHash
         );
-        if (!validPassword) {
+        if (!existingUser || !validPassword) {
             if (config.getRawConfig().app.log_failed_attempts) {
                 logger.info(
                     `Username or password incorrect. Email: ${email}. IP: ${req.ip}.`
