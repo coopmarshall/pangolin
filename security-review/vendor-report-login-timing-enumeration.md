@@ -165,6 +165,17 @@ before/after:
 
 Same machine, same methodology, only the patch toggled — the gap closes.
 
+## Status
+
+A fix is already written, isolated to a single commit, and verified against current upstream
+(re-tested against `origin/main` past tag `1.28.3` as of 2026-12-14 — see the table above). It
+touches only `server/auth/password.ts` and `server/routers/auth/login.ts`, no other files.
+
+Happy to open a pull request once this report is filed — ideally through the "create a temporary
+private fork" option this advisory draft offers, so the fix (and the fact that this code path is
+exploitable) doesn't become publicly visible on a public fork/PR before a release is out. Will
+hold off on any public PR until you'd like it opened that way, or tell us your preferred process.
+
 ## Your name/handle and a link for recognition (optional)
 
 _Left blank — fill in if you want credit attributed, or leave as-is to report anonymously._
