@@ -8,6 +8,17 @@ companion doc [`finding-05-login-timing-enumeration.md`](./finding-05-login-timi
 
 **CWE-208: Observable Timing Discrepancy**
 
+## Summary
+
+`POST /api/v1/auth/login` always runs an expensive Argon2id password verify when the submitted
+email is registered, but returns immediately when it isn't. That difference is measurable over
+the network — a registered email with a wrong password consistently takes tens of milliseconds
+longer to answer than a nonexistent one, with zero overlap across repeated samples on two
+separate instances. An unauthenticated, remote attacker can use this to enumerate which email
+addresses have accounts on the instance, independent of password guessing, lowering the cost of
+targeted credential-stuffing and phishing against real accounts. A verified fix is included
+below and ready to submit as a PR.
+
 ## Description and location
 
 `POST /api/v1/auth/login` (`server/routers/auth/login.ts`, ~line 105) returns the same error
