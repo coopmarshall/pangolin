@@ -34,7 +34,7 @@ import {
 } from "@server/db";
 import {
     CertificateResult,
-    getValidCertificatesForDomains
+    getValidCertificateInfoForDomains
 } from "@server/lib/certificates";
 import config from "@server/lib/config";
 import { buildPHostHeaders } from "@server/lib/browserGatewayTrust";
@@ -98,6 +98,10 @@ import {
 } from "drizzle-orm";
 import { localSiteTargetErrors } from "@server/lib/localSiteTargets";
 import { localSiteTargetOptions } from "@server/lib/localSiteTargetPolicy";
+import {
+    applyErrorPagesCatchAll,
+    applyErrorPagesConfig
+} from "@server/lib/traefik/errorPages";
 
 const redirectHttpsMiddlewareName = "redirect-to-https";
 const redirectToRootMiddlewareName = "redirect-to-root";
@@ -123,14 +127,17 @@ export async function getTraefikConfig(
     allowRawResources = true,
     maintenancePageUiUrl: string | null = null,
     browserGatewayUiUrl: string | null = null,
-    aiGatewayUrl: string | null = null
+    aiGatewayUrl: string | null = null,
+    // Pangolin's internal API for error pages; null leaves them out
+    errorPagesUrl: string | null = null
 ): Promise<any> {
-    // Get the exit node but cache it for 5 minutes to avoid hitting the DB too often
+    // Get the exit node but cache it for 5 minutes to avoid hitting the DB
+    // too often, and keep it in this process for a minute so each config
+    // rebuild doesn't read it from Redis
     const exitNodeCacheKey = `exitNode:${exitNodeId}`;
-    let exitNode =
-        await regionalCache.get<typeof exitNodes.$inferSelect>(
-            exitNodeCacheKey
-        );
+    let exitNode = await regionalCache.getLocalFirst<
+        typeof exitNodes.$inferSelect
+    >(exitNodeCacheKey, 60);
     if (!exitNode) {
         [exitNode] = await db
             .select()
@@ -634,7 +641,10 @@ export async function getTraefikConfig(
             }
         }
         // get the valid certs for these domains
-        validCerts = await getValidCertificatesForDomains(domains, true); // we are caching here because this is called often
+        // Only whether each domain has a valid certificate is needed here;
+        // TraefikConfigManager fetches the certificates themselves when they
+        // change
+        validCerts = await getValidCertificateInfoForDomains(domains);
         // logger.debug(`Valid certs for domains: ${JSON.stringify(validCerts)}`);
     }
 
@@ -732,7 +742,13 @@ export async function getTraefikConfig(
             const additionalMiddlewares =
                 config.getRawConfig().traefik.additional_middlewares || [];
 
+            const errorPagesMiddleware = applyErrorPagesConfig(
+                config_output,
+                errorPagesUrl
+            );
+
             const routerMiddlewares = [
+                ...(errorPagesMiddleware ? [errorPagesMiddleware] : []),
                 badgerMiddlewareName,
                 ...additionalMiddlewares
             ];
@@ -1384,10 +1400,8 @@ export async function getTraefikConfig(
                 }
             }
             // get the valid certs for these domains
-            validCertsLoginPages = await getValidCertificatesForDomains(
-                domains,
-                true
-            ); // we are caching here because this is called often
+            validCertsLoginPages =
+                await getValidCertificateInfoForDomains(domains);
         }
 
         if (exitNodeLoginPages.length > 0) {
@@ -1500,5 +1514,5 @@ export async function getTraefikConfig(
         }
     }
 
-    return config_output;
+    return applyErrorPagesCatchAll(config_output, errorPagesUrl);
 }

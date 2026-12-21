@@ -27,7 +27,11 @@ import {
     ClientResourcesResults,
     updatePrivateResources
 } from "./privateResources";
-import { updateResourcePolicies } from "./resourcePolicies";
+import {
+    updateResourcePolicies,
+    type ResourcePoliciesResults
+} from "./resourcePolicies";
+import { invalidateVerifySessionCache } from "@server/lib/verifySessionCache";
 import {
     getExitNodeScopeForOrg,
     getExitNodeScopeForResources,
@@ -38,6 +42,7 @@ import {
 import { BlueprintSource } from "@server/routers/blueprints/types";
 import { stringify as stringifyYaml } from "yaml";
 import { generateName } from "@server/db/names";
+import { invalidateResourceRequestLoggingCache } from "@server/lib/resourceRequestLogging";
 import {
     handleMessagingForUpdatedSiteResource,
     rebuildClientAssociationsFromSiteResource,
@@ -73,6 +78,7 @@ export async function applyBlueprint({
 
         let publicResourcesResults: PublicResourcesResults = [];
         let privateResourcesResults: ClientResourcesResults = [];
+        let policiesResults: ResourcePoliciesResults = [];
 
         // A deadlock or dropped connection rolls the whole transaction back,
         // so it is safe to run it again from the start. This matters most
@@ -83,7 +89,11 @@ export async function applyBlueprint({
             privateResourcesResults = [];
 
             await db.transaction(async (trx) => {
-                await updateResourcePolicies(orgId, config, trx);
+                policiesResults = await updateResourcePolicies(
+                    orgId,
+                    config,
+                    trx
+                );
 
                 publicResourcesResults = await updatePublicResources(
                     orgId,
@@ -99,6 +109,13 @@ export async function applyBlueprint({
                 );
             });
         }, `apply blueprint for org ${orgId}`);
+
+        // Blueprints from a site's Docker labels don't go through the API, so
+        // drop the org's cached verifySession reads here. Only when it holds
+        // public resources or policies, which are what verifySession reads.
+        if (publicResourcesResults.length > 0 || policiesResults.length > 0) {
+            void invalidateVerifySessionCache({ orgId });
+        }
 
         // A blueprint can only touch the org's own sites, so every exit node
         // those sites are on covers it, plus whatever the touched resources
@@ -128,6 +145,10 @@ export async function applyBlueprint({
 
         // We need to update the targets on the newts from the successfully updated information
         for (const result of publicResourcesResults) {
+            await invalidateResourceRequestLoggingCache(
+                result.proxyResource.resourceId
+            );
+
             for (const target of result.targetsToUpdate) {
                 // read from the primary: this determines whether/how we push
                 // the just-created target to the newt, so a lagging replica

@@ -29,6 +29,7 @@ import * as roleClientSettings from "#private/routers/roleClientSettings";
 import * as loginPage from "#private/routers/loginPage";
 import * as dnsBlocking from "#private/routers/dnsBlocking";
 import * as remoteExitNode from "#private/routers/remoteExitNode";
+import * as aiGovernance from "#private/routers/aiGovernance";
 import {
     verifyApiKeyHasAction,
     verifyApiKeyDomainAccess,
@@ -109,6 +110,13 @@ if (build == "saas") {
         `/org/:orgId/send-trial-notification`,
         verifyApiKeyIsRoot,
         org.sendTrialNotification
+    );
+
+    // exit nodes without SMTP relay whitelist codes here (email_relay)
+    authenticated.post(
+        `/resource/:resourceId/send-whitelist-otp`,
+        verifyApiKeyIsRoot,
+        resource.sendWhitelistOtp
     );
 }
 
@@ -574,6 +582,13 @@ authenticated.get(
     eventStreamingDestination.listEventStreamingDestinations
 );
 
+authenticated.post(
+    "/org/:orgId/event-streaming-destinations/test",
+    verifyApiKeyOrgAccess,
+    verifyApiKeyHasAction(ActionsEnum.createEventStreamingDestination),
+    eventStreamingDestination.testEventStreamingDestination
+);
+
 authenticated.put(
     "/org/:orgId/alert-rule",
     verifyApiKeyOrgAccess,
@@ -824,4 +839,26 @@ authenticated.get(
     verifyApiKeyOrgAccess,
     verifyApiKeyHasAction(ActionsEnum.viewLogs),
     dnsBlocking.queryDnsAnalytics
+);
+
+// AI app governance event log (lists and role settings are in the public router)
+
+authenticated.get(
+    "/org/:orgId/logs/ai-governance",
+    verifyValidLicense,
+    verifyValidSubscription(tierMatrix.aiGovernance),
+    verifyApiKeyOrgAccess,
+    verifyApiKeyHasAction(ActionsEnum.viewLogs),
+    aiGovernance.queryAiGovernanceLogs
+);
+
+authenticated.get(
+    "/org/:orgId/logs/ai-governance/export",
+    verifyValidLicense,
+    verifyValidSubscription(tierMatrix.aiGovernance),
+    verifyValidSubscription(tierMatrix.logExport),
+    verifyApiKeyOrgAccess,
+    verifyApiKeyHasAction(ActionsEnum.exportLogs),
+    logActionAudit(ActionsEnum.exportLogs),
+    aiGovernance.exportAiGovernanceLogs
 );

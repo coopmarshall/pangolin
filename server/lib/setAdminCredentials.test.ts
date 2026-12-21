@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { db, sessions, users } from "@server/db";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { hashPassword, verifyPassword } from "@server/auth/password";
 import { setServerAdminCredentials } from "@server/lib/setAdminCredentials";
 import { testId } from "@test/db";
@@ -154,4 +154,61 @@ test("invalidates sessions only when the password changes", async () => {
         .where(eq(sessions.userId, adminId));
     assert.equal(remaining.length, 1);
     assert.equal(remaining[0].sessionId, sessionId);
+});
+
+test("creating the admin does not demote server admins from an IdP", async () => {
+    // The dev database may hold a real internal admin, which would send the
+    // call down the update path. Demote internal admins for the duration of
+    // the test and put them back in finally. A transaction that rolls back
+    // can't do this: drizzle's better-sqlite3 driver doesn't await an async
+    // transaction callback, so nothing would be rolled back.
+    const ssoId = testId("sso-admin");
+    createdUserIds.push(ssoId);
+    const email = `${testId("created")}@example.com`;
+
+    const internalAdmins = await db
+        .select({ userId: users.userId })
+        .from(users)
+        .where(and(eq(users.serverAdmin, true), eq(users.type, "internal")));
+    const internalAdminIds = internalAdmins.map((row) => row.userId);
+
+    let created: Awaited<ReturnType<typeof setServerAdminCredentials>>;
+    let ssoAfter: { serverAdmin: boolean } | undefined;
+    let newAfter: { serverAdmin: boolean; type: string } | undefined;
+
+    try {
+        if (internalAdminIds.length > 0) {
+            await db
+                .update(users)
+                .set({ serverAdmin: false })
+                .where(inArray(users.userId, internalAdminIds));
+        }
+        await db.insert(users).values({
+            userId: ssoId,
+            email: `${ssoId}@example.com`,
+            username: `${ssoId}@example.com`,
+            type: "oidc",
+            dateCreated: "2000-01-01T00:00:00.000Z",
+            serverAdmin: true,
+            emailVerified: true
+        });
+
+        created = await setServerAdminCredentials(email, "NewPassword1!");
+        createdUserIds.push(created.userId);
+
+        ssoAfter = await getUser(ssoId);
+        newAfter = await getUser(created.userId);
+    } finally {
+        if (internalAdminIds.length > 0) {
+            await db
+                .update(users)
+                .set({ serverAdmin: true })
+                .where(inArray(users.userId, internalAdminIds));
+        }
+    }
+
+    assert.equal(created!.action, "created");
+    assert.equal(ssoAfter?.serverAdmin, true);
+    assert.equal(newAfter?.serverAdmin, true);
+    assert.equal(newAfter?.type, "internal");
 });

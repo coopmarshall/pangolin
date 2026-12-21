@@ -220,6 +220,16 @@ export const configSchema = z
                             .positive()
                             .optional()
                             .default(5000),
+                        // Fail a query that gets no reply for this long and
+                        // close its connection. Unset: no timeout.
+                        query_timeout_ms: z.number().positive().optional(),
+                        // SET statement_timeout and jit on each new primary
+                        // connection. Turn off when the primary is behind RDS
+                        // Proxy, where a SET pins the session to one database
+                        // connection; set them server side instead (proxy
+                        // InitQuery, parameter group). Replica pools always
+                        // run them.
+                        primary_session_settings: z.boolean().default(true),
                         jit_mode: z.boolean().default(false)
                     })
                     .prefault({})
@@ -259,7 +269,10 @@ export const configSchema = z
                             .number()
                             .positive()
                             .optional()
-                            .default(5000)
+                            .default(5000),
+                        // Fail a query that gets no reply for this long and
+                        // close its connection. Unset: no timeout.
+                        query_timeout_ms: z.number().positive().optional()
                     })
                     .prefault({})
             })
@@ -359,7 +372,21 @@ export const configSchema = z
                     .positive()
                     .gt(0)
                     .optional()
-                    .default(30)
+                    .default(30),
+                // How the AI gateway reaches a gerbil's /router/* proxy:
+                // - never: at its http reachableAt only (private network);
+                //   gerbils with "redis://<name>" are skipped.
+                // - redis: http reachableAt where there is one, otherwise
+                //   over TLS on the gerbil's public endpoint (port 443). For
+                //   pops on the private network.
+                // - always: every gerbil on its public endpoint. For pops
+                //   with no private network to the others.
+                // The endpoint path needs a gerbil with "router over the SNI
+                // port" on every node it is used for.
+                ai_router_via_endpoint: z
+                    .enum(["never", "redis", "always"])
+                    .optional()
+                    .default("never")
             })
             .prefault({}),
         orgs: z
@@ -437,6 +464,7 @@ export const configSchema = z
                 disable_user_create_org: z.boolean().optional(),
                 allow_raw_resources: z.boolean().optional(),
                 enable_integration_api: z.boolean().optional(),
+                disable_integration_api_docs: z.boolean().optional(),
                 enable_api_create_user_sessions: z
                     .boolean()
                     .optional()
@@ -459,6 +487,7 @@ export const configSchema = z
                 // org names/IDs from the unauthenticated user lookup API
                 disable_login_org_names: z.boolean().optional(),
                 enable_acme_cert_sync: z.boolean().optional().default(true),
+                disable_error_pages: z.boolean().optional().default(false),
                 disable_private_http_placeholder: z
                     .boolean()
                     .optional()
@@ -472,6 +501,11 @@ export const configSchema = z
                     .optional()
                     .default("config/letsencrypt/acme.json"),
                 acme_http_endpoint: z.string().optional(),
+                // Directory of externally issued PEM certificates (BYOC, or a
+                // Traefik file provider with no ACME resolver). Scanned
+                // recursively. Each certificate is paired with the private key
+                // in its directory, and the hostnames come from the certificate.
+                pem_cert_dir: z.string().optional(),
                 sync_interval_ms: z.number().optional().default(5000)
             })
             .optional(),
@@ -503,6 +537,28 @@ export const configSchema = z
                             .gt(0)
                             .optional()
                             .default(12)
+                    })
+                    .prefault({}),
+                gateway: z
+                    .object({
+                        default_max_tokens: z
+                            .number()
+                            .int()
+                            .positive()
+                            .optional()
+                            .default(4096),
+                        non_streaming_max_tokens_cap: z
+                            .number()
+                            .int()
+                            .positive()
+                            .optional()
+                            .default(32000),
+                        anthropic_betas: z
+                            .object({
+                                bedrock: z.array(z.string()).optional(),
+                                vertex: z.array(z.string()).optional()
+                            })
+                            .optional()
                     })
                     .prefault({})
             })
@@ -564,26 +620,6 @@ export const configSchema = z
             })
             .prefault({})
     })
-    .refine(
-        (data) => {
-            const keys = Object.keys(data.domains || {});
-            // The standalone log streamer never reads domains
-            if (
-                data.flags?.disable_config_managed_domains ||
-                getRunMode() === "logStreamer"
-            ) {
-                return true;
-            }
-
-            if (keys.length === 0) {
-                return false;
-            }
-            return true;
-        },
-        {
-            error: "At least one domain must be defined"
-        }
-    )
     .refine(
         (data) => {
             // The standalone DNS server never uses the secret

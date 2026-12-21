@@ -61,6 +61,10 @@ import { TargetWithSite } from "./types";
 import { sanitize, targetMapKey, validatePathRewriteConfig } from "./utils";
 import { localSiteTargetErrors } from "@server/lib/localSiteTargets";
 import { localSiteTargetOptions } from "@server/lib/localSiteTargetPolicy";
+import {
+    applyErrorPagesCatchAll,
+    applyErrorPagesConfig
+} from "@server/lib/traefik/errorPages";
 
 const redirectHttpsMiddlewareName = "redirect-to-https";
 const badgerMiddlewareName = "badger";
@@ -84,14 +88,16 @@ export async function getTraefikConfig(
     allowRawResources = true,
     maintenancePageUiUrl: string | null = null,
     browserGatewayUiUrl: string | null = null,
-    aiGatewayUrl: string | null = null
+    aiGatewayUrl: string | null = null,
+    errorPagesUrl: string | null = null
 ): Promise<any> {
-    // Get the exit node but cache it for 5 minutes to avoid hitting the DB too often
+    // Get the exit node but cache it for 5 minutes to avoid hitting the DB
+    // too often, and keep it in this process for a minute so each config
+    // rebuild doesn't read it from Redis
     const exitNodeCacheKey = `exitNode:${exitNodeId}`;
-    let exitNode =
-        await regionalCache.get<typeof exitNodes.$inferSelect>(
-            exitNodeCacheKey
-        );
+    let exitNode = await regionalCache.getLocalFirst<
+        typeof exitNodes.$inferSelect
+    >(exitNodeCacheKey, 60);
     if (!exitNode) {
         [exitNode] = await db
             .select()
@@ -312,29 +318,36 @@ export async function getTraefikConfig(
     // Query siteResources in HTTP mode with SSL enabled and aliases, so
     // Traefik generates TLS certificates for those domains even before a
     // matching resource exists.
-    const siteResourcesWithFullDomain = await db
-        .select({
-            siteResourceId: siteResources.siteResourceId,
-            fullDomain: siteResources.fullDomain
-        })
-        .from(siteResources)
-        .innerJoin(
-            siteNetworks,
-            eq(siteResources.networkId, siteNetworks.networkId)
-        )
-        .innerJoin(sites, eq(siteNetworks.siteId, sites.siteId))
-        .where(
-            and(
-                eq(siteResources.enabled, true),
-                isNotNull(siteResources.fullDomain),
-                eq(siteResources.mode, "http"), // important so we dont double get the inference siteResources below
-                eq(siteResources.ssl, true),
-                // node selection: keep getExitNodeScopeForSiteResources in
-                // configUpdates.ts in step
-                eq(sites.exitNodeId, exitNodeId),
-                inArray(sites.type, siteTypes)
-            )
-        );
+    // Skipped when flags.disable_private_http_placeholder is set, so no public
+    // placeholder routes are generated for private-only domains.
+    const siteResourcesWithFullDomain: {
+        siteResourceId: number;
+        fullDomain: string | null;
+    }[] = config.getRawConfig().flags?.disable_private_http_placeholder
+        ? []
+        : await db
+              .select({
+                  siteResourceId: siteResources.siteResourceId,
+                  fullDomain: siteResources.fullDomain
+              })
+              .from(siteResources)
+              .innerJoin(
+                  siteNetworks,
+                  eq(siteResources.networkId, siteNetworks.networkId)
+              )
+              .innerJoin(sites, eq(siteNetworks.siteId, sites.siteId))
+              .where(
+                  and(
+                      eq(siteResources.enabled, true),
+                      isNotNull(siteResources.fullDomain),
+                      eq(siteResources.mode, "http"), // important so we dont double get the inference siteResources below
+                      eq(siteResources.ssl, true),
+                      // node selection: keep getExitNodeScopeForSiteResources in
+                      // configUpdates.ts in step
+                      eq(sites.exitNodeId, exitNodeId),
+                      inArray(sites.type, siteTypes)
+                  )
+              );
 
     // Inference-mode resources have no targets/sites (their "backend" is the
     // central AI gateway), so they can't be reached via the targets->sites
@@ -479,7 +492,7 @@ export async function getTraefikConfig(
         siteResourcesWithFullDomain.length === 0 &&
         redirectRoutes.length === 0
     ) {
-        return {};
+        return applyErrorPagesCatchAll({}, errorPagesUrl);
     }
 
     const config_output: any = {
@@ -532,7 +545,13 @@ export async function getTraefikConfig(
             const additionalMiddlewares =
                 config.getRawConfig().traefik.additional_middlewares || [];
 
+            const errorPagesMiddleware = applyErrorPagesConfig(
+                config_output,
+                errorPagesUrl
+            );
+
             const routerMiddlewares = [
+                ...(errorPagesMiddleware ? [errorPagesMiddleware] : []),
                 badgerMiddlewareName,
                 ...additionalMiddlewares
             ];
@@ -941,5 +960,5 @@ export async function getTraefikConfig(
         }
     }
 
-    return config_output;
+    return applyErrorPagesCatchAll(config_output, errorPagesUrl);
 }

@@ -32,6 +32,26 @@ stale headers until something else triggers a rebuild.
 `rebuildClientAssociationsFromClient` already re-sends the identity. After a
 role change you don't need `pushClientIdentitiesForUser` as well.
 
+### Public resource access cached by verifySession
+
+Badger's `verifySession` keeps what it reads (the resource, its rules,
+sessions, a user's access) in each process for up to 30s
+(`server/lib/verifySessionCache.ts`). A change drops those entries on every
+node through Redis, so it applies at once:
+
+- every successful write through the dashboard or integration API drops the
+  org it was made in (`invalidateVerifySessionCacheOnWrite`)
+- deleting sessions drops them (`server/auth/sessions/`)
+- `calculateUserClientsForOrgs`, `pushBlocklistForUser` and
+  `pushClientIdentitiesForUser` drop the user's entries, which covers IdP
+  login, directory sync and rekey
+- `applyBlueprint` drops the org
+
+A new path that changes a public resource or who can reach it without going
+through the API (a job, a provider, a websocket message) must call
+`invalidateVerifySessionCache` with what it changed, after commit. Otherwise
+the change takes up to 30s to apply.
+
 ## What triggers what
 
 These are the reference implementations. Any other path that makes the same
@@ -61,7 +81,8 @@ the CRUD routes. They must make the same follow-up calls as the rows above:
 
 - added to or removed from an org → `calculateUserClientsForOrgs`
 - roles rewritten in an org → rebuild the user's clients in that org +
-  `pushBlocklistForUser`
+  `pushBlocklistForUser`. Which roles sync may replace depends on the
+  user's role management (`docs/role-management.md`)
 - username, email or name updated → `pushClientIdentitiesForUser`
 
 Directory sync runs on a schedule and plans every existing user and member as
