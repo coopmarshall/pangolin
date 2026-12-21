@@ -135,22 +135,47 @@ export async function verifyPasswordConstantTime(password: string, hash: string 
 
 ```ts
 // server/routers/auth/login.ts
-const existingUserRes = await db.select().from(users)...;
+const existingUserRes = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.type, UserType.Internal), eq(users.email, email)));
 const existingUser = existingUserRes[0]; // may be undefined
 
 const validPassword = await verifyPasswordConstantTime(
     password,
-    existingUser?.passwordHash ?? null
+    existingUser?.passwordHash
 );
-
 if (!existingUser || !validPassword) {
-    // same error, same branch, same timing either way
-    return next(createHttpError(HttpCode.UNAUTHORIZED, "Username or password is incorrect"));
+    if (config.getRawConfig().app.log_failed_attempts) {
+        logger.info(
+            `Username or password incorrect. Email: ${email}. IP: ${req.ip}.`
+        );
+    }
+
+    if (resourceId && orgId) {
+        logAccessAudit({
+            orgId: orgId,
+            resourceId: resourceId,
+            action: false,
+            type: "login",
+            userAgent: req.headers["user-agent"],
+            requestIp: req.ip
+        });
+    }
+
+    return next(
+        createHttpError(
+            HttpCode.UNAUTHORIZED,
+            "Username or password is incorrect"
+        )
+    );
 }
 ```
 
-This keeps the existing identical error message and doesn't change the rate limiter, it just
-removes the early return that currently skips the expensive hash step.
+This keeps the existing identical error message, the failed-attempt log, and the access-audit
+call all intact, and doesn't change the rate limiter — the two previously-duplicated branches
+(unknown email, wrong password) collapse into one shared block instead of returning separately,
+and the early return that used to skip the expensive hash step for unknown emails is gone.
 
 ## How to Verify the Fix
 

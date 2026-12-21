@@ -147,22 +147,48 @@ export async function verifyPasswordConstantTime(
 
 ```ts
 // server/routers/auth/login.ts
-const existingUserRes = await db.select().from(users)...;
+const existingUserRes = await db
+    .select()
+    .from(users)
+    .where(and(eq(users.type, UserType.Internal), eq(users.email, email)));
 const existingUser = existingUserRes[0]; // may be undefined
 
 const validPassword = await verifyPasswordConstantTime(
     password,
     existingUser?.passwordHash
 );
-
 if (!existingUser || !validPassword) {
-    // same error, same branch, same timing either way
-    return next(createHttpError(HttpCode.UNAUTHORIZED, "Username or password is incorrect"));
+    if (config.getRawConfig().app.log_failed_attempts) {
+        logger.info(
+            `Username or password incorrect. Email: ${email}. IP: ${req.ip}.`
+        );
+    }
+
+    if (resourceId && orgId) {
+        logAccessAudit({
+            orgId: orgId,
+            resourceId: resourceId,
+            action: false,
+            type: "login",
+            userAgent: req.headers["user-agent"],
+            requestIp: req.ip
+        });
+    }
+
+    return next(
+        createHttpError(
+            HttpCode.UNAUTHORIZED,
+            "Username or password is incorrect"
+        )
+    );
 }
 ```
 
-This keeps the existing error message and rate limiter unchanged; it only removes the early
-return that currently skips the expensive hash step.
+This keeps the existing error message, the failed-attempt log, the access-audit call, and the
+rate limiter all unchanged — the two previously-duplicated branches (unknown email, wrong
+password) just collapse into one shared block, since both now reach it via the same
+`!existingUser || !validPassword` check instead of returning separately. It only removes the
+early return that used to skip the expensive hash step for unknown emails.
 
 **Verified**: applied this exact patch to a worktree of the latest upstream code (`origin/main`,
 past tag `1.28.3`, 2026-12-14 — applied cleanly with no conflicts) and re-ran the test script
